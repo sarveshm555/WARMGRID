@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+.aws-sam/
+server/data/
+server/uploads/
+*.log
+.DS_Store
+Thumbs.db
