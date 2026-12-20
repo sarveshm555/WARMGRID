@@ -1,0 +1,304 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  WARMGRID — AI-Powered Winter Relief Intelligence & Distribution Network
+  Serverless AWS SAM Stack (API Gateway, Lambda, DynamoDB, S3, Cognito, SNS, EventBridge, CloudWatch, Bedrock)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  CorsAllowedOrigin:
+    Type: String
+    Default: https://warmgrid.example.org
+  EnableBedrockAi:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  BedrockModelId:
+    Type: String
+    Default: apac.anthropic.claude-3-5-sonnet-20241022-v2:0
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 25
+    MemorySize: 512
+    Tracing: Active
+    Environment:
+      Variables:
+        NODE_ENV: production
+        WARMGRID_MODE: aws
+        DYNAMODB_TABLE_NAME: !Ref WarmGridTable
+        S3_EVIDENCE_BUCKET: !Ref EvidenceBucket
+        COGNITO_USER_POOL_ID: !Ref WarmGridUserPool
+        COGNITO_CLIENT_ID: !Ref WarmGridUserPoolClient
+        SNS_ALERTS_TOPIC_ARN: !Ref WarmGridAlertsTopic
+        CLOUDWATCH_NAMESPACE: WARMGRID/Operations
+        ENABLE_BEDROCK_AI: !Ref EnableBedrockAi
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        CORS_ORIGIN: !Ref CorsAllowedOrigin
+        AUTO_SEED_DEMO: 'false'
+
+Resources:
+  WarmGridTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub warmgrid-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+        - AttributeName: GSI2PK
+          AttributeType: S
+        - AttributeName: GSI2SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI2
+          KeySchema:
+            - AttributeName: GSI2PK
+              KeyType: HASH
+            - AttributeName: GSI2SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  EvidenceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub warmgrid-evidence-${EnvironmentName}-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [GET, PUT, HEAD]
+            AllowedOrigins: [!Ref CorsAllowedOrigin]
+            MaxAge: 3000
+
+  WarmGridUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub warmgrid-users-${EnvironmentName}
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+        - Name: name
+          Required: true
+          Mutable: true
+        - Name: role
+          AttributeDataType: String
+          Mutable: true
+
+  WarmGridUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub warmgrid-web-${EnvironmentName}
+      UserPoolId: !Ref WarmGridUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+
+  WarmGridAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub warmgrid-alerts-${EnvironmentName}
+      DisplayName: WARMGRID Winter Relief Alerts
+
+  WarmGridHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: [!Ref CorsAllowedOrigin]
+        AllowHeaders: [Authorization, Content-Type]
+        AllowMethods: [GET, POST, PATCH, PUT, DELETE, OPTIONS]
+
+  WarmGridApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub warmgrid-api-${EnvironmentName}
+      CodeUri: ../server
+      Handler: dist/lambda.handler
+      Description: Express REST API adapter running WARMGRID serverless backend
+      Policies:
+        - Statement:
+            - Sid: DynamoTableAndIndexes
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt WarmGridTable.Arn
+                - !Sub ${WarmGridTable.Arn}/index/*
+            - Sid: EvidenceBucketAccess
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+              Resource: !Sub ${EvidenceBucket.Arn}/evidence/*
+            - Sid: PublishAlertsSns
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref WarmGridAlertsTopic
+            - Sid: BedrockConverseInvoke
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
+                - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+            - Sid: CloudWatchScopedMetrics
+              Effect: Allow
+              Action:
+                - cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: WARMGRID/Operations
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmGridHttpApi
+            Path: /api/{proxy+}
+            Method: ANY
+
+  ShortageMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub warmgrid-shortage-monitor-${EnvironmentName}
+      CodeUri: ../server
+      Handler: dist/jobs/shortageMonitor.handler
+      Description: Scheduled EventBridge Lambda detecting cold-wave category deficits
+      Policies:
+        - Statement:
+            - Sid: ReadWarmGridTable
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource:
+                - !GetAtt WarmGridTable.Arn
+                - !Sub ${WarmGridTable.Arn}/index/*
+            - Sid: PublishShortageAlerts
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref WarmGridAlertsTopic
+            - Sid: CloudWatchScopedMetrics
+              Effect: Allow
+              Action:
+                - cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: WARMGRID/Operations
+      Events:
+        ScheduledShortageScan:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            Name: !Sub warmgrid-shortage-scan-${EnvironmentName}
+            Description: Check shelter requirements against available inventory every 15 minutes
+            Enabled: true
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${WarmGridApiFunction}
+      RetentionInDays: 14
+
+  ShortageMonitorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ShortageMonitorFunction}
+      RetentionInDays: 14
+
+  ApiLambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub warmgrid-api-errors-${EnvironmentName}
+      AlarmDescription: Triggers if WARMGRID API Lambda throws 3+ errors in 5 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref WarmGridApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Ref WarmGridAlertsTopic]
+
+Outputs:
+  ApiEndpointUrl:
+    Description: API Gateway HTTP API Base URL
+    Value: !Sub https://${WarmGridHttpApi}.execute-api.${AWS::Region}.amazonaws.com/api
+  DynamoTableName:
+    Description: DynamoDB Single-Table Name
+    Value: !Ref WarmGridTable
+  EvidenceBucketName:
+    Description: S3 Evidence Bucket Name
+    Value: !Ref EvidenceBucket
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref WarmGridUserPool
+  CognitoUserPoolClientId:
+    Description: Cognito App Client ID
+    Value: !Ref WarmGridUserPoolClient
+  SnsAlertsTopicArn:
+    Description: SNS Operational Alerts Topic ARN
+    Value: !Ref WarmGridAlertsTopic
