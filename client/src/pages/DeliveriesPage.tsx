@@ -156,6 +156,38 @@ export function DeliveriesPage() {
     }
   };
 
+  const inspectEvidence = async (deliveryId: string) => {
+    setError(null);
+    try {
+      const access = await apiRequest<{
+        mode: string;
+        url: string;
+        requiresAuthHeader: boolean;
+      }>(`/deliveries/${deliveryId}/evidence-access`);
+
+      if (!access.requiresAuthHeader) {
+        window.open(access.url, '_blank', 'noopener,noreferrer');
+        return;
+      }
+
+      const baseUrl = getApiBaseUrl();
+      const targetUrl = access.url.startsWith('/api')
+        ? `${baseUrl}${access.url.slice(4)}`
+        : access.url;
+      const resp = await fetch(targetUrl, {
+        headers: { Authorization: `Bearer ${getStoredToken()}` },
+      });
+      if (!resp.ok) {
+        throw new Error(`Unable to fetch evidence (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to inspect proof');
+    }
+  };
+
   const uploadGeneratedSampleProof = async (deliveryId: string) => {
     // Generate a valid minimal PNG image in-browser for quick demo testing
     const canvas = document.createElement('canvas');
@@ -286,18 +318,13 @@ export function DeliveriesPage() {
                       </div>
                     </div>
                     {d.evidence.url && (
-                      <a
-                        href={
-                          d.evidence.url.startsWith('/api')
-                            ? `${getApiBaseUrl().replace(/\/api$/, '')}${d.evidence.url}`
-                            : d.evidence.url
-                        }
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => inspectEvidence(d.id)}
                         className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-slate-50"
                       >
                         Inspect Proof
-                      </a>
+                      </button>
                     )}
                   </div>
                 )}

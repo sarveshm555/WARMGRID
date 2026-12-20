@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { IRepository } from '../db/repository.js';
@@ -7,8 +6,9 @@ import {
   requireRole,
   toPublicUser,
 } from '../middleware/auth.js';
+import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { validateBody } from '../middleware/validate.js';
-import { hashPassword } from '../services/authService.js';
+import { AuthService } from '../services/authService.js';
 
 const RegisterVolunteerSchema = z.object({
   name: z.string().min(2).max(100),
@@ -25,6 +25,8 @@ const ClaimSchema = z.object({
 
 export function createVolunteersRouter(repo: IRepository) {
   const router = Router();
+  const authService = new AuthService(repo);
+  const authLimiter = createAuthRateLimiter({ windowMs: 60_000, maxAttempts: 40 });
 
   router.get('/', requireAuth, async (req, res, next) => {
     try {
@@ -40,37 +42,15 @@ export function createVolunteersRouter(repo: IRepository) {
 
   router.post(
     '/register',
+    authLimiter,
     validateBody(RegisterVolunteerSchema),
     async (req, res, next) => {
       try {
-        const now = new Date().toISOString();
-        const record = await repo.createUser({
-          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
-          name: req.body.name,
-          email: req.body.email.toLowerCase(),
-          passwordHash: hashPassword(req.body.password),
+        const result = await authService.register({
+          ...req.body,
           role: 'VOLUNTEER',
-          city: req.body.city,
-          phone: req.body.phone,
-          vehicleType: req.body.vehicleType,
-          active: true,
-          isSimulated: false,
-          createdAt: now,
-          updatedAt: now,
         });
-
-        await repo.addAuditEvent({
-          id: `aud-${crypto.randomUUID().slice(0, 8)}`,
-          actorUserId: record.id,
-          actorRole: 'VOLUNTEER',
-          action: 'VOLUNTEER_REGISTERED',
-          entityType: 'USER',
-          entityId: record.id,
-          summary: `Volunteer ${record.name} registered in ${record.city} (${record.vehicleType})`,
-          createdAt: now,
-        });
-
-        res.status(201).json({ volunteer: toPublicUser(record) });
+        res.status(201).json({ volunteer: result.user, token: result.token });
       } catch (err) {
         next(err);
       }

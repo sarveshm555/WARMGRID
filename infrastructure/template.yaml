@@ -197,6 +197,11 @@ Resources:
               Resource:
                 - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
                 - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+            - Sid: CognitoSignUpConfirm
+              Effect: Allow
+              Action:
+                - cognito-idp:AdminConfirmSignUp
+              Resource: !GetAtt WarmGridUserPool.Arn
             - Sid: CloudWatchScopedMetrics
               Effect: Allow
               Action:
@@ -237,6 +242,11 @@ Resources:
               Action:
                 - sns:Publish
               Resource: !Ref WarmGridAlertsTopic
+            - Sid: CognitoSignUpConfirm
+              Effect: Allow
+              Action:
+                - cognito-idp:AdminConfirmSignUp
+              Resource: !GetAtt WarmGridUserPool.Arn
             - Sid: CloudWatchScopedMetrics
               Effect: Allow
               Action:

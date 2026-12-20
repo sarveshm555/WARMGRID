@@ -8,6 +8,7 @@ import {
   requireRole,
   toPublicUser,
 } from '../middleware/auth.js';
+import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { AppError, validateBody } from '../middleware/validate.js';
 import { AuthService } from '../services/authService.js';
 
@@ -38,9 +39,11 @@ const UpdateProfileSchema = z.object({
 export function createAuthRouter(repo: IRepository) {
   const router = Router();
   const authService = new AuthService(repo);
+  const authLimiter = createAuthRateLimiter({ windowMs: 60_000, maxAttempts: 40 });
 
   router.post(
     '/register',
+    authLimiter,
     validateBody(RegisterSchema),
     async (req, res, next) => {
       try {
@@ -52,18 +55,26 @@ export function createAuthRouter(repo: IRepository) {
     }
   );
 
-  router.post('/login', validateBody(LoginSchema), async (req, res, next) => {
-    try {
-      const result = await authService.login(req.body);
-      res.json(result);
-    } catch (err) {
-      next(err);
+  router.post(
+    '/login',
+    authLimiter,
+    validateBody(LoginSchema),
+    async (req, res, next) => {
+      try {
+        const result = await authService.login(req.body);
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   router.get('/me', requireAuth, async (req, res, next) => {
     try {
-      const user = await repo.getUserById(req.user!.sub);
+      let user = await repo.getUserById(req.user!.sub);
+      if (!user && req.user!.email) {
+        user = await repo.getUserByEmail(req.user!.email);
+      }
       if (!user) {
         throw new AppError(404, 'USER_NOT_FOUND', 'User profile not found');
       }

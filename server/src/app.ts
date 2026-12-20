@@ -33,10 +33,20 @@ export function createApp(repo: IRepository) {
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        if (
+          !origin ||
+          allowedOrigins.includes('*') ||
+          allowedOrigins.includes(origin)
+        ) {
+          callback(null, true);
+        } else if (
+          config.mode === 'local' &&
+          config.nodeEnv !== 'production' &&
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        ) {
           callback(null, true);
         } else {
-          callback(null, true); // Allow local dev/preview origins cleanly while CORS headers stay strict in SAM
+          callback(null, false);
         }
       },
       credentials: true,

@@ -76,19 +76,30 @@ export class DynamoRepository implements IRepository {
   }
 
   private async queryByGsi1<T>(gsi1pk: string, limit?: number): Promise<T[]> {
-    const res = await this.docClient.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        IndexName: 'GSI1',
-        KeyConditionExpression: 'GSI1PK = :pk',
-        ExpressionAttributeValues: { ':pk': gsi1pk },
-        ScanIndexForward: false,
-        Limit: limit,
-      })
-    );
-    return (res.Items ?? [])
-      .map((item) => this.stripKeys<T>(item))
-      .filter((x): x is T => x !== null);
+    const collected: T[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+
+    do {
+      const res = await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'GSI1PK = :pk',
+          ExpressionAttributeValues: { ':pk': gsi1pk },
+          ScanIndexForward: false,
+          Limit: limit,
+          ExclusiveStartKey: exclusiveStartKey,
+        })
+      );
+      for (const item of res.Items ?? []) {
+        const stripped = this.stripKeys<T>(item);
+        if (stripped !== null) collected.push(stripped);
+      }
+      exclusiveStartKey = res.LastEvaluatedKey;
+      if (limit !== undefined && collected.length >= limit) break;
+    } while (exclusiveStartKey);
+
+    return limit !== undefined ? collected.slice(0, limit) : collected;
   }
 
   async hasData(): Promise<boolean> {
@@ -886,13 +897,14 @@ export class DynamoRepository implements IRepository {
                 UpdateExpression:
                   'SET volunteerId = :vid, volunteerName = :vname, #st = :assigned, GSI2PK = :gsi2, version = version + :one, updatedAt = :now',
                 ConditionExpression:
-                  'attribute_not_exists(volunteerId) AND #st = :available AND version = :ev',
+                  '(attribute_not_exists(volunteerId) OR volunteerId = :nullVal) AND #st = :available AND version = :ev',
                 ExpressionAttributeNames: { '#st': 'status' },
                 ExpressionAttributeValues: {
                   ':vid': input.volunteerId,
                   ':vname': input.volunteerName,
                   ':assigned': 'ASSIGNED',
                   ':available': 'AVAILABLE',
+                  ':nullVal': null,
                   ':gsi2': `VOLUNTEER#${input.volunteerId}`,
                   ':one': 1,
                   ':ev': expectedVersion,
@@ -998,14 +1010,44 @@ export class DynamoRepository implements IRepository {
     ) {
       throw new AppError(403, 'FORBIDDEN', 'Not assigned to this delivery');
     }
+
     const nextEvidence = input.evidence ?? delivery.evidence;
-    if (input.nextStatus === 'DELIVERED' && !nextEvidence) {
-      throw new AppError(
-        400,
-        'EVIDENCE_REQUIRED',
-        'Delivery verification evidence must be uploaded first'
-      );
+    if (input.nextStatus === 'PICKED_UP') {
+      if (delivery.status !== 'ASSIGNED') {
+        throw new AppError(
+          409,
+          'INVALID_DELIVERY_STATE',
+          `Cannot confirm pickup from state ${delivery.status}`
+        );
+      }
+    } else if (input.nextStatus === 'IN_TRANSIT') {
+      if (delivery.status !== 'PICKED_UP') {
+        throw new AppError(
+          409,
+          'INVALID_DELIVERY_STATE',
+          `Cannot mark in-transit from state ${delivery.status}`
+        );
+      }
+    } else if (input.nextStatus === 'DELIVERED') {
+      if (
+        delivery.status !== 'PICKED_UP' &&
+        delivery.status !== 'IN_TRANSIT'
+      ) {
+        throw new AppError(
+          409,
+          'INVALID_DELIVERY_STATE',
+          `Must confirm pickup before marking delivered (current state: ${delivery.status})`
+        );
+      }
+      if (!nextEvidence) {
+        throw new AppError(
+          400,
+          'EVIDENCE_REQUIRED',
+          'Delivery verification evidence must be uploaded first'
+        );
+      }
     }
+
     const now = new Date().toISOString();
     const updated: DeliveryAssignment = {
       ...delivery,
@@ -1020,23 +1062,93 @@ export class DynamoRepository implements IRepository {
       version: delivery.version + 1,
       updatedAt: now,
     };
-    await this.docClient.send(
-      new PutCommand({
-        TableName: this.tableName,
-        Item: {
-          ...updated,
-          entityType: 'DELIVERY',
-          PK: `DELIVERY#${updated.id}`,
-          SK: 'METADATA',
-          GSI1PK: 'DELIVERIES',
-          GSI1SK: `${updated.createdAt}#${updated.id}`,
-          GSI2PK: updated.volunteerId
-            ? `VOLUNTEER#${updated.volunteerId}`
-            : 'UNASSIGNED',
-          GSI2SK: `DELIVERY#${updated.id}`,
+
+    const auditId = `aud-${crypto.randomUUID().slice(0, 8)}`;
+    const transactItems: NonNullable<
+      ConstructorParameters<typeof TransactWriteCommand>[0]['TransactItems']
+    > = [
+      {
+        Update: {
+          TableName: this.tableName,
+          Key: { PK: `DELIVERY#${updated.id}`, SK: 'METADATA' },
+          UpdateExpression:
+            'SET #st = :st, pickupConfirmedAt = :pca, inTransitAt = :ita, deliveredAt = :da, evidence = :ev, version = :nv, updatedAt = :now',
+          ConditionExpression: 'version = :evVer',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: {
+            ':st': updated.status,
+            ':pca': updated.pickupConfirmedAt,
+            ':ita': updated.inTransitAt,
+            ':da': updated.deliveredAt,
+            ':ev': updated.evidence,
+            ':nv': updated.version,
+            ':evVer': delivery.version,
+            ':now': now,
+          },
         },
-      })
-    );
+      },
+      {
+        Put: {
+          TableName: this.tableName,
+          Item: {
+            id: auditId,
+            actorUserId: input.actorUserId,
+            actorRole: input.actorRole,
+            action: `DELIVERY_${input.nextStatus}`,
+            entityType: 'DELIVERY',
+            entityId: updated.id,
+            summary: `Delivery ${updated.id} updated to ${input.nextStatus}`,
+            createdAt: now,
+            entityTypeRecord: 'AUDIT',
+            PK: `AUDIT#${now}#${auditId}`,
+            SK: 'EVENT',
+            GSI1PK: 'AUDIT',
+            GSI1SK: `${now}#${auditId}`,
+          },
+        },
+      },
+    ];
+
+    if (
+      input.nextStatus === 'PICKED_UP' ||
+      input.nextStatus === 'IN_TRANSIT'
+    ) {
+      const req = await this.getRequirementById(delivery.requirementId);
+      if (req) {
+        transactItems.push({
+          Update: {
+            TableName: this.tableName,
+            Key: { PK: `SHELTER#${req.shelterId}`, SK: `REQ#${req.id}` },
+            UpdateExpression:
+              'SET #st = :st, version = version + :one, updatedAt = :now',
+            ConditionExpression: 'version = :rv',
+            ExpressionAttributeNames: { '#st': 'status' },
+            ExpressionAttributeValues: {
+              ':st': 'IN_TRANSIT',
+              ':one': 1,
+              ':rv': req.version,
+              ':now': now,
+            },
+          },
+        });
+      }
+    }
+
+    try {
+      await this.docClient.send(
+        new TransactWriteCommand({ TransactItems: transactItems })
+      );
+    } catch (err) {
+      if (err instanceof TransactionCanceledException) {
+        throw new AppError(
+          409,
+          'CONFLICT_OPTIMISTIC_LOCK',
+          'Concurrent delivery update detected; please retry'
+        );
+      }
+      throw err;
+    }
+
     return updated;
   }
 
@@ -1088,78 +1200,116 @@ export class DynamoRepository implements IRepository {
           ? 'PARTIALLY_ALLOCATED'
           : 'OPEN';
 
-    await this.docClient.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Update: {
-              TableName: this.tableName,
-              Key: { PK: `DELIVERY#${delivery.id}`, SK: 'METADATA' },
-              UpdateExpression:
-                'SET #st = :ack, acknowledgedAt = :now, acknowledgedByUserId = :uid, acknowledgementNotes = :notes, version = version + :one, updatedAt = :now',
-              ConditionExpression: '#st = :deliv',
-              ExpressionAttributeNames: { '#st': 'status' },
-              ExpressionAttributeValues: {
-                ':ack': 'ACKNOWLEDGED',
-                ':deliv': 'DELIVERED',
-                ':uid': input.actorUserId,
-                ':notes': input.notes ?? '',
-                ':one': 1,
-                ':now': now,
+    const auditId = `aud-${crypto.randomUUID().slice(0, 8)}`;
+
+    try {
+      await this.docClient.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: this.tableName,
+                Key: { PK: `DELIVERY#${delivery.id}`, SK: 'METADATA' },
+                UpdateExpression:
+                  'SET #st = :ack, acknowledgedAt = :now, acknowledgedByUserId = :uid, acknowledgementNotes = :notes, version = version + :one, updatedAt = :now',
+                ConditionExpression: '#st = :deliv AND version = :dv',
+                ExpressionAttributeNames: { '#st': 'status' },
+                ExpressionAttributeValues: {
+                  ':ack': 'ACKNOWLEDGED',
+                  ':deliv': 'DELIVERED',
+                  ':dv': delivery.version,
+                  ':uid': input.actorUserId,
+                  ':notes': input.notes ?? '',
+                  ':one': 1,
+                  ':now': now,
+                },
               },
             },
-          },
-          {
-            Update: {
-              TableName: this.tableName,
-              Key: { PK: `RES#${reservation.id}`, SK: 'METADATA' },
-              UpdateExpression: 'SET #st = :consumed, updatedAt = :now',
-              ExpressionAttributeNames: { '#st': 'status' },
-              ExpressionAttributeValues: {
-                ':consumed': 'CONSUMED',
-                ':now': now,
+            {
+              Update: {
+                TableName: this.tableName,
+                Key: { PK: `RES#${reservation.id}`, SK: 'METADATA' },
+                UpdateExpression: 'SET #st = :consumed, updatedAt = :now',
+                ConditionExpression: '#st = :resStatus',
+                ExpressionAttributeNames: { '#st': 'status' },
+                ExpressionAttributeValues: {
+                  ':consumed': 'CONSUMED',
+                  ':resStatus': 'RESERVED',
+                  ':now': now,
+                },
               },
             },
-          },
-          {
-            Update: {
-              TableName: this.tableName,
-              Key: {
-                PK: `CENTRE#${inventory.centreId}`,
-                SK: `INV#${inventory.id}`,
-              },
-              UpdateExpression:
-                'SET reservedQuantity = reservedQuantity - :qty, distributedQuantity = distributedQuantity + :qty, version = version + :one, updatedAt = :now',
-              ConditionExpression: 'reservedQuantity >= :qty',
-              ExpressionAttributeValues: {
-                ':qty': delivery.quantity,
-                ':one': 1,
-                ':now': now,
-              },
-            },
-          },
-          {
-            Update: {
-              TableName: this.tableName,
-              Key: {
-                PK: `SHELTER#${requirement.shelterId}`,
-                SK: `REQ#${requirement.id}`,
-              },
-              UpdateExpression:
-                'SET quantityReserved = :qr, quantityFulfilled = :qf, #st = :st, version = version + :one, updatedAt = :now',
-              ExpressionAttributeNames: { '#st': 'status' },
-              ExpressionAttributeValues: {
-                ':qr': nextReqReserved,
-                ':qf': nextReqFulfilled,
-                ':st': nextReqStatus,
-                ':one': 1,
-                ':now': now,
+            {
+              Update: {
+                TableName: this.tableName,
+                Key: {
+                  PK: `CENTRE#${inventory.centreId}`,
+                  SK: `INV#${inventory.id}`,
+                },
+                UpdateExpression:
+                  'SET reservedQuantity = reservedQuantity - :qty, distributedQuantity = distributedQuantity + :qty, version = version + :one, updatedAt = :now',
+                ConditionExpression: 'reservedQuantity >= :qty AND version = :iv',
+                ExpressionAttributeValues: {
+                  ':qty': delivery.quantity,
+                  ':iv': inventory.version,
+                  ':one': 1,
+                  ':now': now,
+                },
               },
             },
-          },
-        ],
-      })
-    );
+            {
+              Update: {
+                TableName: this.tableName,
+                Key: {
+                  PK: `SHELTER#${requirement.shelterId}`,
+                  SK: `REQ#${requirement.id}`,
+                },
+                UpdateExpression:
+                  'SET quantityReserved = :qr, quantityFulfilled = :qf, #st = :st, version = version + :one, updatedAt = :now',
+                ConditionExpression: 'version = :rv',
+                ExpressionAttributeNames: { '#st': 'status' },
+                ExpressionAttributeValues: {
+                  ':qr': nextReqReserved,
+                  ':qf': nextReqFulfilled,
+                  ':st': nextReqStatus,
+                  ':rv': requirement.version,
+                  ':one': 1,
+                  ':now': now,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: this.tableName,
+                Item: {
+                  id: auditId,
+                  actorUserId: input.actorUserId,
+                  actorRole: input.actorRole,
+                  action: 'DELIVERY_ACKNOWLEDGED',
+                  entityType: 'DELIVERY',
+                  entityId: delivery.id,
+                  summary: `Shelter confirmed receipt of ${delivery.quantity} ${delivery.category} (${delivery.shelterName})`,
+                  createdAt: now,
+                  PK: `AUDIT#${now}#${auditId}`,
+                  SK: 'EVENT',
+                  GSI1PK: 'AUDIT',
+                  GSI1SK: `${now}#${auditId}`,
+                },
+              },
+            },
+          ],
+        })
+      );
+    } catch (err) {
+      if (err instanceof TransactionCanceledException) {
+        throw new AppError(
+          409,
+          'CONFLICT_OPTIMISTIC_LOCK',
+          'Concurrent delivery acknowledgement or inventory conflict detected'
+        );
+      }
+      throw err;
+    }
 
     return {
       delivery: {

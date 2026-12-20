@@ -106,18 +106,9 @@ export class DeliveryService {
         Bucket: config.s3EvidenceBucket,
         Key: objectKey,
         ContentType: input.contentType,
-        ContentLength: input.sizeBytes,
-        Metadata: {
-          deliveryId: delivery.id,
-          uploadedBy: input.actorUserId,
-        },
       });
       const uploadUrl = await getSignedUrl(s3, putCmd, { expiresIn: 300 });
-      const getCmd = new GetObjectCommand({
-        Bucket: config.s3EvidenceBucket,
-        Key: objectKey,
-      });
-      const retrievalUrl = await getSignedUrl(s3, getCmd, { expiresIn: 3600 });
+      const retrievalUrl = `/api/deliveries/${delivery.id}/evidence-file?key=${encodeURIComponent(objectKey)}`;
 
       return {
         storageMode: 'aws-s3-presigned',
@@ -179,6 +170,39 @@ export class DeliveryService {
       objectKey: input.objectKey,
       sizeBytes: input.data.byteLength,
       retrievalUrl: `/api/deliveries/${delivery.id}/evidence-file?key=${encodeURIComponent(safeFileName)}`,
+    };
+  }
+
+  async getEvidenceAccess(deliveryId: string): Promise<{
+    mode: 'aws-s3-presigned' | 'local-verified-store';
+    url: string;
+    requiresAuthHeader: boolean;
+  }> {
+    const delivery = await this.repo.getDeliveryById(deliveryId);
+    if (!delivery || !delivery.evidence) {
+      throw new AppError(404, 'EVIDENCE_NOT_FOUND', 'Delivery evidence not found');
+    }
+    const s3 = this.getS3Client();
+    if (
+      s3 &&
+      config.s3EvidenceBucket &&
+      !delivery.evidence.url.includes('simulated-receipt')
+    ) {
+      const getCmd = new GetObjectCommand({
+        Bucket: config.s3EvidenceBucket,
+        Key: delivery.evidence.key,
+      });
+      const signedGetUrl = await getSignedUrl(s3, getCmd, { expiresIn: 300 });
+      return {
+        mode: 'aws-s3-presigned',
+        url: signedGetUrl,
+        requiresAuthHeader: false,
+      };
+    }
+    return {
+      mode: 'local-verified-store',
+      url: delivery.evidence.url,
+      requiresAuthHeader: true,
     };
   }
 

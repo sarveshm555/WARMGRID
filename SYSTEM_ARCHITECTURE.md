@@ -85,7 +85,7 @@ WARMGRID enforces a strict **Control vs. Synthesis** boundary:
 | :--- | :--- | :--- |
 | **Resource Scoring & Matching** | `AllocationEngine` (pure TypeScript) | Calculates 0–100 priority score: Urgency (40) + Proximity via Haversine (25) + Stock Sufficiency & Condition (20) + Volunteer Availability (15). Produces `P1_IMMEDIATE`..`P4_DEFERRED`. |
 | **Stock Reservations & State Transitions** | `Repository` (`DynamoRepository` / `LocalRepository`) | Conditional atomic transactions only. AI cannot write to DB. |
-| **Executive Summaries, Trends, Explanations & Shortage Forecasts** | `AiService` (Amazon Bedrock Converse / `@strands-agents/sdk` + deterministic fallback) | Receives read-only serialized snapshot of real database records (`shelters`, `requirements`, `inventory`, `allocations`, `deliveries`). Every number in output is grounded in DB metrics; fallback executes identically offline. |
+| **Executive Summaries, Trends, Explanations & Shortage Forecasts** | `AiService` (Amazon Bedrock `ConverseCommand` + deterministic fallback) | Receives read-only serialized snapshot of real database records (`shelters`, `requirements`, `inventory`, `allocations`, `deliveries`). Every number in output is grounded in DB metrics; fallback executes identically offline. |
 
 ---
 
@@ -95,7 +95,8 @@ WARMGRID enforces a strict **Control vs. Synthesis** boundary:
 2. Volunteer requests upload target (`POST /api/deliveries/:id/evidence-url`) with `fileName`, `contentType`, and `sizeBytes`.
    - Backend validates MIME (`image/jpeg`, `image/png`, `image/webp`, `application/pdf`) and size (`<= 5 MB`), checks volunteer ownership, and returns:
      - **AWS Mode:** Presigned S3 `PutObjectCommand` URL (TTL 300s) targeting `evidence/<deliveryId>/<uuid>-<sanitizedFileName>`.
-     - **Local Demo Mode:** Local signed upload endpoint `/api/deliveries/:id/evidence-local` writing into a sandboxed artifact directory and returning a verifiable retrieval URL.
+     - **Local Demo Mode:** Authenticated local upload endpoint `PUT /api/deliveries/:id/evidence-upload` writing into a sandboxed local upload directory.
+   - Evidence viewing (`GET /api/deliveries/:id/evidence-access`, authenticated) issues a fresh 300s S3 presigned `GetObjectCommand` URL in AWS mode or an authenticated local retrieval path in demo mode.
 3. Volunteer confirms delivery (`POST /api/deliveries/:id/deliver`) -> requires uploaded evidence metadata -> `DELIVERED`.
 4. Shelter coordinator (or Admin) acknowledges receipt (`POST /api/deliveries/:id/acknowledge`) -> atomically transitions delivery to `ACKNOWLEDGED`, reservation to `CONSUMED`, moves inventory `reservedQuantity -> distributedQuantity`, and updates requirement `quantityReserved -> quantityFulfilled` (`FULFILLED` if complete).
 
@@ -103,10 +104,10 @@ WARMGRID enforces a strict **Control vs. Synthesis** boundary:
 
 ## 6. Security Architecture
 
-- **Authentication:** Amazon Cognito JWT validation (signature via JWKS in AWS mode) or HMAC-SHA256 signed JWT with scrypt password hashing in local mode.
+- **Authentication:** Amazon Cognito JWT validation (signature via JWKS in AWS mode; `SignUp` + `AdminConfirmSignUp` + `InitiateAuth`; self-asserted `custom:role=ADMIN` blocked unless member of Cognito `ADMIN` group) or HMAC-SHA256 signed JWT with scrypt password hashing and auth rate limiting in local mode.
 - **Authorization:** Endpoint-level `requireRole(...)` middleware plus resource-ownership checks (e.g., assigned volunteer for pickup/delivery, shelter coordinator for acknowledgement).
-- **Input Validation & Sanitization:** Zod schemas on all request bodies/params/queries; HTML/control-character sanitization on user strings; strict filename sanitization preventing path traversal.
+- **Input Validation & Sanitization:** Zod schemas on all request bodies/params/queries; HTML/control-character sanitization on user strings; strict filename sanitization preventing path traversal; strict CORS origin filtering in production/AWS mode.
 - **Least-Privilege IAM (SAM Template):**
-  - `WarmGridApiFunction`: scoped CRUD/TransactWrite on `WarmGridTable` + GSIs, `s3:PutObject`/`s3:GetObject` on `EvidenceBucket/*`, `bedrock:InvokeModel` on configured model ARN, `sns:Publish` on `AlertTopic`, `cloudwatch:PutMetricData`.
-  - `ShortageMonitorFunction`: read-only query on `WarmGridTable`, `sns:Publish` on `AlertTopic`, CloudWatch logs/metrics.
-- **Privacy:** Sensitive fields like `passwordHash` and raw private contact metadata are stripped from public/cross-role DTOs.
+  - `WarmGridApiFunction`: scoped DynamoDB actions on `WarmGridTable` + GSIs, `s3:PutObject`/`s3:GetObject` on `EvidenceBucket/evidence/*`, `cognito-idp:AdminConfirmSignUp` on `WarmGridUserPool`, `bedrock:InvokeModel` on Bedrock models/profiles, `sns:Publish` on `WarmGridAlertsTopic`, `cloudwatch:PutMetricData` scoped to `WARMGRID/Operations`.
+  - `ShortageMonitorFunction`: DynamoDB query/scan + `PutItem` (for saving notifications) on `WarmGridTable`, `sns:Publish` on `WarmGridAlertsTopic`, `cloudwatch:PutMetricData` scoped to `WARMGRID/Operations`.
+- **Privacy:** Sensitive fields like `passwordHash` and raw private contact metadata are stripped from public/cross-role DTOs; evidence retrieval endpoints require authentication.

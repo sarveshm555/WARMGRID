@@ -51,12 +51,18 @@ export async function verifyAuthToken(token: string): Promise<AuthTokenPayload> 
   if (verifier) {
     try {
       const verified = await verifier.verify(token);
-      const rawRole =
-        (verified['custom:role'] as string | undefined) ||
-        (Array.isArray(verified['cognito:groups'])
-          ? (verified['cognito:groups'][0] as string)
-          : undefined) ||
-        'VOLUNTEER';
+      const groups = Array.isArray(verified['cognito:groups'])
+        ? verified['cognito:groups'].map((g) => String(g).toUpperCase())
+        : [];
+      const customRole = verified['custom:role']
+        ? String(verified['custom:role']).toUpperCase()
+        : undefined;
+      // Prevent self-asserted custom:role=ADMIN unless user belongs to Cognito ADMIN group
+      const rawRole = groups.includes('ADMIN')
+        ? 'ADMIN'
+        : customRole && customRole !== 'ADMIN'
+          ? customRole
+          : groups[0] ?? 'VOLUNTEER';
       const role = normalizeRole(rawRole);
       return {
         sub: String(verified.sub),

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  AdminConfirmSignUpCommand,
   CognitoIdentityProviderClient,
   InitiateAuthCommand,
   SignUpCommand,
@@ -52,28 +53,61 @@ export class AuthService {
     vehicleType?: string;
     organizationId?: string;
   }): Promise<{ token: string; user: PublicUser; authMode: string }> {
+    const emailLower = input.email.toLowerCase();
     const cognito = this.getCognitoClient();
+    let userId = `usr-${crypto.randomUUID().slice(0, 8)}`;
+    let issuedToken: string | null = null;
+
     if (cognito && config.cognitoClientId) {
-      await cognito.send(
+      const signUpRes = await cognito.send(
         new SignUpCommand({
           ClientId: config.cognitoClientId,
-          Username: input.email.toLowerCase(),
+          Username: emailLower,
           Password: input.password,
           UserAttributes: [
-            { Name: 'email', Value: input.email.toLowerCase() },
+            { Name: 'email', Value: emailLower },
             { Name: 'name', Value: input.name },
             { Name: 'custom:role', Value: input.role },
           ],
         })
       );
+      if (signUpRes.UserSub) {
+        userId = signUpRes.UserSub;
+      }
+      if (!signUpRes.UserConfirmed && config.cognitoUserPoolId) {
+        await cognito.send(
+          new AdminConfirmSignUpCommand({
+            UserPoolId: config.cognitoUserPoolId,
+            Username: emailLower,
+          })
+        );
+      }
+      const authRes = await cognito.send(
+        new InitiateAuthCommand({
+          AuthFlow: 'USER_PASSWORD_AUTH',
+          ClientId: config.cognitoClientId,
+          AuthParameters: {
+            USERNAME: emailLower,
+            PASSWORD: input.password,
+          },
+        })
+      );
+      issuedToken = authRes.AuthenticationResult?.IdToken ?? null;
+      if (!issuedToken) {
+        throw new AppError(
+          502,
+          'COGNITO_TOKEN_ERROR',
+          'Cognito user created but ID token issuance failed'
+        );
+      }
     }
 
     const now = new Date().toISOString();
     const record: UserRecord = {
-      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      id: userId,
       name: input.name,
-      email: input.email.toLowerCase(),
-      passwordHash: hashPassword(input.password),
+      email: emailLower,
+      passwordHash: cognito ? 'COGNITO_MANAGED' : hashPassword(input.password),
       role: input.role,
       city: input.city,
       phone: input.phone,
@@ -97,13 +131,15 @@ export class AuthService {
       createdAt: now,
     });
 
-    const token = signLocalToken({
-      sub: created.id,
-      email: created.email,
-      name: created.name,
-      role: created.role,
-      organizationId: created.organizationId,
-    });
+    const token =
+      issuedToken ??
+      signLocalToken({
+        sub: created.id,
+        email: created.email,
+        name: created.name,
+        role: created.role,
+        organizationId: created.organizationId,
+      });
 
     return {
       token,
@@ -112,7 +148,7 @@ export class AuthService {
         email: created.email,
         name: created.name,
         role: created.role,
-        mode: 'local',
+        mode: cognito ? 'cognito' : 'local',
       }),
       authMode: cognito ? 'cognito' : 'local-jwt',
     };
@@ -151,6 +187,9 @@ export class AuthService {
           'USER_PROFILE_MISSING',
           'User authenticated in Cognito but profile is missing in DynamoDB'
         );
+      }
+      if (!user.active) {
+        throw new AppError(403, 'ACCOUNT_DISABLED', 'User account is disabled');
       }
       return {
         token: idToken,

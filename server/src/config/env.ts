@@ -29,7 +29,6 @@ export interface AppConfig {
   cloudWatchNamespace: string;
   enableBedrockAi: boolean;
   bedrockModelId: string;
-  useStrandsAgent: boolean;
 }
 
 export function loadConfig(): AppConfig {
@@ -71,7 +70,6 @@ export function loadConfig(): AppConfig {
     bedrockModelId:
       process.env.BEDROCK_MODEL_ID ??
       'apac.anthropic.claude-3-5-sonnet-20241022-v2:0',
-    useStrandsAgent: process.env.USE_STRANDS_AGENT === 'true',
   };
 }
 

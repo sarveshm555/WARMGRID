@@ -18,6 +18,11 @@ describe('Authentication, RBAC & Validation Guardrails', () => {
     const res = await request(app).get('/api/shelters');
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHORIZED');
+
+    const unauthEvidence = await request(app).get(
+      '/api/deliveries/del-seed-01/evidence-file?key=test.png'
+    );
+    expect(unauthEvidence.status).toBe(401);
   });
 
   it('registers, logs in, masks phone PII for peers, and enforces role permissions', async () => {
@@ -105,5 +110,12 @@ describe('Authentication, RBAC & Validation Guardrails', () => {
       });
     expect(badMime.status).toBe(400);
     expect(badMime.body.error.code).toBe('INVALID_FILE_TYPE');
+
+    const accessRes = await request(app)
+      .get('/api/deliveries/del-seed-01/evidence-access')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(accessRes.status).toBe(200);
+    expect(accessRes.body.mode).toBe('local-verified-store');
+    expect(accessRes.body.requiresAuthHeader).toBe(true);
   });
 });

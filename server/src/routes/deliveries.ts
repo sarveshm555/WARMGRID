@@ -156,7 +156,16 @@ export function createDeliveriesRouter(repo: IRepository) {
     }
   );
 
-  router.get('/:id/evidence-file', async (req, res, next) => {
+  router.get('/:id/evidence-access', requireAuth, async (req, res, next) => {
+    try {
+      const access = await deliveryService.getEvidenceAccess(req.params.id);
+      res.json(access);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id/evidence-file', requireAuth, async (req, res, next) => {
     try {
       const key = String(req.query.key ?? '');
       const { filePath } = await deliveryService.readLocalEvidenceBytes(
@@ -169,7 +178,7 @@ export function createDeliveriesRouter(repo: IRepository) {
     }
   });
 
-  router.get('/:id/simulated-receipt', (_req, res) => {
+  router.get('/:id/simulated-receipt', requireAuth, (_req, res) => {
     res.setHeader('Content-Type', 'image/svg+xml');
     res.send(`<svg xmlns="http://www.w3.org/2000/svg" width="540" height="300" viewBox="0 0 540 300">
   <rect width="540" height="300" rx="12" fill="#0f172a"/>

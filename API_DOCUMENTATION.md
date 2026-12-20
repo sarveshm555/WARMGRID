@@ -89,6 +89,8 @@ Public endpoint reporting runtime mode and configured AWS integrations (exposes 
 | `POST` | `/api/deliveries/:id/in-transit` | Assigned `VOLUNTEER`, `ADMIN` | Mark in transit (`PICKED_UP -> IN_TRANSIT`) |
 | `POST` | `/api/deliveries/:id/evidence-url` | Assigned `VOLUNTEER`, `ADMIN` | Validate MIME/size and return S3 presigned PUT URL (or local upload URL) |
 | `PUT` | `/api/deliveries/:id/evidence-upload` | Assigned `VOLUNTEER`, `ADMIN` | Local demo binary evidence upload target |
+| `GET` | `/api/deliveries/:id/evidence-access` | Authenticated | Return fresh 5-minute S3 presigned GET URL (`aws`) or authenticated local proof URL |
+| `GET` | `/api/deliveries/:id/evidence-file` | Authenticated | Serve locally stored evidence file (`local` mode) |
 | `POST` | `/api/deliveries/:id/evidence` | Assigned `VOLUNTEER`, `ADMIN` | Record uploaded evidence metadata on delivery |
 | `POST` | `/api/deliveries/:id/deliver` | Assigned `VOLUNTEER`, `ADMIN` | Confirm delivery (requires attached evidence) |
 | `POST` | `/api/deliveries/:id/acknowledge` | `SHELTER_COORDINATOR`, `ADMIN` | Final shelter receipt confirmation; moves stock `reserved -> distributed` and requirement `reserved -> fulfilled` |

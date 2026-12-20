@@ -12,9 +12,9 @@
 | **AWS SAM Lint** | `sam validate --template-file infrastructure/template.yaml --lint --region ap-south-1` | **PASS** | `template.yaml is a valid SAM Template` |
 | **Server TypeScript** | `npm --workspace server run typecheck` | **PASS** | `tsc --noEmit -p tsconfig.json` (0 errors) |
 | **Client TypeScript** | `npm --workspace client run typecheck` | **PASS** | `tsc --noEmit` (0 errors) |
-| **Backend Tests** | `npm --workspace server run test` | **PASS** | **5 test files, 10 tests passed** (12.04s) |
-| **Frontend Tests** | `npm --workspace client run test` | **PASS** | **1 test file, 4 tests passed** (11.22s) |
-| **Production Build** | `npm run build` | **PASS** | Server `tsc` + Client `vite build` (2369 modules, 17.07s) |
+| **Backend Tests** | `npm --workspace server run test` | **PASS** | **5 test files, 10 tests passed** (16.61s) |
+| **Frontend Tests** | `npm --workspace client run test` | **PASS** | **1 test file, 4 tests passed** (14.94s) |
+| **Production Build** | `npm run build` | **PASS** | Server `tsc` + Client `vite build` (2369 modules, 18.30s) |
 | **Live API Smoke Probe** | `node server/dist/index.js` + `Invoke-RestMethod` | **PASS** | Health, JWT login, seeded KPIs (`shelters=4`, `avail=364`), AI forecast (`deterministic-fallback`, `risks=6`) |
 | **Credential Scan** | `Select-String` regex scan on repo sources | **PASS** | 0 hardcoded AWS keys or secrets found |
 
@@ -31,9 +31,9 @@
 3. **`workflow.integration.test.ts` (1/1 passed — Full 13-Step E2E Scenario)**
    - Registers a collection centre -> logs 50 blankets -> registers a shelter requesting 30 blankets -> computes deterministic allocation recommendation -> reserves 30 blankets (`available=20, reserved=30`) -> claims assignment as volunteer -> attempts competing 30-blanket reservation and verifies `409 CONFLICT_INSUFFICIENT_STOCK` -> confirms pickup -> requests upload target, uploads PNG bytes, records evidence metadata -> confirms delivery -> acknowledges receipt as shelter coordinator -> verifies final inventory (`available=20, reserved=0, distributed=30`) and requirement (`quantityFulfilled=30, status=FULFILLED`).
 4. **`auth-rbac.test.ts` (3/3 passed)**
-   - Verifies `401 UNAUTHORIZED` on unauthenticated calls.
+   - Verifies `401 UNAUTHORIZED` on unauthenticated calls (including `/api/shelters` and `/api/deliveries/:id/evidence-file`).
    - Verifies registration, login, `403 FORBIDDEN` when a volunteer attempts centre creation or shelter acknowledgement, and phone PII masking (`****4004`) for non-admin peers.
-   - Verifies Zod `400 VALIDATION_ERROR` on invalid requirement payloads and `400 INVALID_FILE_TYPE` when requesting an upload URL for `.exe` payloads.
+   - Verifies Zod `400 VALIDATION_ERROR` on invalid requirement payloads, `400 INVALID_FILE_TYPE` when requesting an upload URL for `.exe` payloads, and authenticated `GET /api/deliveries/:id/evidence-access`.
 5. **`ai-fallback.test.ts` (2/2 passed)**
    - Executes all 5 AI capabilities (`SHELTER_SUMMARY`, `DEMAND_TRENDS`, `ALLOCATION_EXPLANATION`, `OPERATIONAL_BRIEFING`, `SHORTAGE_FORECAST`), verifying strict grounding (`totalShelters=4`, `SLEEPING_BAGS` net deficit `22`) via `deterministic-fallback`.
    - Executes `runShortageScan()` (EventBridge monitor logic) and confirms operational alert generation.
