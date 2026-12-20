@@ -69,9 +69,18 @@ export class DynamoRepository implements IRepository {
       GSI1SK: _g1s,
       GSI2PK: _g2p,
       GSI2SK: _g2s,
-      entityType: _et,
+      recordType: _rt,
+      entityType: rawEntityType,
       ...rest
     } = item;
+    // Preserve AuditEvent.entityType ('USER' | 'DELIVERY' | ...) while stripping table-level entity tags
+    if (
+      rawEntityType &&
+      typeof item.action === 'string' &&
+      typeof item.summary === 'string'
+    ) {
+      return { ...rest, entityType: rawEntityType } as T;
+    }
     return rest as T;
   }
 
@@ -1368,7 +1377,7 @@ export class DynamoRepository implements IRepository {
         TableName: this.tableName,
         Item: {
           ...event,
-          entityType: 'AUDIT',
+          recordType: 'AUDIT',
           PK: `AUDIT#${event.createdAt}#${event.id}`,
           SK: 'EVENT',
           GSI1PK: 'AUDIT',

@@ -142,4 +142,35 @@ describe('WARMGRID Frontend Application', () => {
       screen.getByText(/Cold-Wave Supply Deficit Detected/i)
     ).toBeInTheDocument();
   });
+
+  it('hides simulated demo login cards and shows AWS Cognito guidance when /health returns aws mode', async () => {
+    window.history.pushState({}, '', '/auth');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ mode: 'aws' }),
+          };
+        }
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ error: { message: 'Unauthorized' } }),
+        };
+      })
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/AWS Cognito Production Mode/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Simulated Demo Access/i)).not.toBeInTheDocument();
+  });
 });

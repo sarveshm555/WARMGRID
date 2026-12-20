@@ -36,6 +36,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const refreshUser = useCallback(async () => {
+    try {
+      const health = await apiRequest<{ mode: 'local' | 'aws' }>('/health');
+      if (health && (health.mode === 'local' || health.mode === 'aws')) {
+        setRuntimeMode(health.mode);
+      }
+    } catch {
+      // Preserve default runtimeMode when /health is unreachable in unit tests
+    }
+
     const token = getStoredToken();
     if (!token) {
       setUser(null);
@@ -61,15 +70,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshUser]);
 
   const login = async (email: string, password: string) => {
-    const res = await apiRequest<{ token: string; user: PublicUser }>(
-      '/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      }
-    );
+    const res = await apiRequest<{
+      token: string;
+      user: PublicUser;
+      authMode?: string;
+      mode?: 'local' | 'aws';
+    }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
     setStoredToken(res.token);
     setUser(res.user);
+    if (res.mode) {
+      setRuntimeMode(res.mode);
+    } else if (res.authMode === 'cognito') {
+      setRuntimeMode('aws');
+    }
   };
 
   const register = async (input: {
@@ -81,15 +97,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     phone?: string;
     vehicleType?: string;
   }) => {
-    const res = await apiRequest<{ token: string; user: PublicUser }>(
-      '/auth/register',
-      {
-        method: 'POST',
-        body: JSON.stringify(input),
-      }
-    );
+    const res = await apiRequest<{
+      token: string;
+      user: PublicUser;
+      authMode?: string;
+      mode?: 'local' | 'aws';
+    }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
     setStoredToken(res.token);
     setUser(res.user);
+    if (res.mode) {
+      setRuntimeMode(res.mode);
+    } else if (res.authMode === 'cognito') {
+      setRuntimeMode('aws');
+    }
   };
 
   const logout = () => {
